@@ -1,0 +1,288 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "14691872026511879579"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "westus2",
+      "metadata": {
+        "description": "The Azure region for all resources"
+      }
+    },
+    "clientIp": {
+      "type": "string",
+      "metadata": {
+        "description": "Client IP address for firewall rules"
+      }
+    },
+    "deployerObjectId": {
+      "type": "string",
+      "metadata": {
+        "description": "Object ID of the user deploying the script (for Key Vault access)"
+      }
+    },
+    "kvRandomSuffix": {
+      "type": "string",
+      "defaultValue": "[uniqueString(resourceGroup().id, deployment().name)]",
+      "metadata": {
+        "description": "Random suffix for Key Vault name to avoid soft-delete conflicts"
+      }
+    },
+    "sqlAdminUsername": {
+      "type": "string",
+      "defaultValue": "sqladmin",
+      "metadata": {
+        "description": "SQL Server admin username"
+      }
+    },
+    "sqlAdminPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "SQL Server admin password"
+      }
+    },
+    "sqlMinCapacity": {
+      "type": "string",
+      "defaultValue": "0.5",
+      "metadata": {
+        "description": "SQL Database min capacity (vCores)"
+      }
+    },
+    "sqlMaxCapacity": {
+      "type": "string",
+      "defaultValue": "2",
+      "metadata": {
+        "description": "SQL Database max capacity (vCores)"
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "id-mnvs-edrs-dev",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "tenantId": "[subscription().tenantId]",
+        "enableRbacAuthorization": false,
+        "enableSoftDelete": false,
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "AzureServices",
+          "ipRules": [
+            {
+              "value": "[parameters('clientIp')]"
+            }
+          ]
+        },
+        "publicNetworkAccess": "Enabled",
+        "accessPolicies": [
+          {
+            "tenantId": "[subscription().tenantId]",
+            "objectId": "[parameters('deployerObjectId')]",
+            "permissions": {
+              "secrets": [
+                "get",
+                "list",
+                "set",
+                "delete"
+              ]
+            }
+          },
+          {
+            "tenantId": "[subscription().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mnvs-edrs-dev'), '2023-01-31').principalId]",
+            "permissions": {
+              "secrets": [
+                "get",
+                "list"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mnvs-edrs-dev')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "[format('sa{0}', uniqueString(resourceGroup().id))]",
+      "location": "[parameters('location')]",
+      "kind": "StorageV2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "properties": {
+        "allowBlobPublicAccess": false,
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "AzureServices",
+          "ipRules": [
+            {
+              "value": "[parameters('clientIp')]",
+              "action": "Allow"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Sql/servers",
+      "apiVersion": "2023-05-01-preview",
+      "name": "[format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "administratorLogin": "[parameters('sqlAdminUsername')]",
+        "administratorLoginPassword": "[parameters('sqlAdminPassword')]",
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Sql/servers/firewallRules",
+      "apiVersion": "2023-05-01-preview",
+      "name": "[format('{0}/{1}', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)), 'AllowAzureServices')]",
+      "properties": {
+        "startIpAddress": "0.0.0.0",
+        "endIpAddress": "0.0.0.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Sql/servers/firewallRules",
+      "apiVersion": "2023-05-01-preview",
+      "name": "[format('{0}/{1}', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)), 'ClientIP')]",
+      "properties": {
+        "startIpAddress": "[parameters('clientIp')]",
+        "endIpAddress": "[parameters('clientIp')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Sql/servers/databases",
+      "apiVersion": "2023-05-01-preview",
+      "name": "[format('{0}/{1}', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)), 'sqldb-mnvs-edrs-dev')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "GP_S_Gen5",
+        "tier": "GeneralPurpose",
+        "family": "Gen5",
+        "capacity": "[int(parameters('sqlMaxCapacity'))]"
+      },
+      "properties": {
+        "collation": "SQL_Latin1_General_CP1_CI_AS",
+        "maxSizeBytes": 2147483648,
+        "catalogCollation": "SQL_Latin1_General_CP1_CI_AS",
+        "zoneRedundant": false,
+        "readScale": "Disabled",
+        "autoPauseDelay": 15,
+        "minCapacity": "[json(parameters('sqlMinCapacity'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')), 'StorageAccountKey')]",
+      "properties": {
+        "value": "[listKeys(resourceId('Microsoft.Storage/storageAccounts', format('sa{0}', uniqueString(resourceGroup().id))), '2023-01-01').keys[0].value]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('sa{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')), 'SqlAdminPassword')]",
+      "properties": {
+        "value": "[parameters('sqlAdminPassword')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')), 'SqlConnectionString')]",
+      "properties": {
+        "value": "[format('Server=tcp:{0},1433;Initial Catalog={1};User ID={2};Password={3};Encrypt=True;TrustServerCertificate=False;Connection Timeout=30;', reference(resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id))), '2023-05-01-preview').fullyQualifiedDomainName, 'sqldb-mnvs-edrs-dev', parameters('sqlAdminUsername'), parameters('sqlAdminPassword'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix')))]",
+        "[resourceId('Microsoft.Sql/servers/databases', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)), 'sqldb-mnvs-edrs-dev')]",
+        "[resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id)))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "managedIdentityId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mnvs-edrs-dev')]"
+    },
+    "managedIdentityClientId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mnvs-edrs-dev'), '2023-01-31').clientId]"
+    },
+    "managedIdentityPrincipalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mnvs-edrs-dev'), '2023-01-31').principalId]"
+    },
+    "keyVaultName": {
+      "type": "string",
+      "value": "[format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix'))]"
+    },
+    "keyVaultUri": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.KeyVault/vaults', format('kv-mnvs-edrs-{0}', parameters('kvRandomSuffix'))), '2023-07-01').vaultUri]"
+    },
+    "storageAccountName": {
+      "type": "string",
+      "value": "[format('sa{0}', uniqueString(resourceGroup().id))]"
+    },
+    "storageAccountId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Storage/storageAccounts', format('sa{0}', uniqueString(resourceGroup().id)))]"
+    },
+    "sqlServerName": {
+      "type": "string",
+      "value": "[format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id))]"
+    },
+    "sqlServerFqdn": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Sql/servers', format('sql-mnvs-edrs-{0}', uniqueString(resourceGroup().id))), '2023-05-01-preview').fullyQualifiedDomainName]"
+    },
+    "sqlDatabaseName": {
+      "type": "string",
+      "value": "sqldb-mnvs-edrs-dev"
+    }
+  }
+}
